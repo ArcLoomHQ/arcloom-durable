@@ -7,4 +7,73 @@ python -m pip install ../arcloom .
 python -m unittest discover -s tests -v
 ```
 
-每次应用装配明确绑定租户、事件来源和工作流。`Event` 的身份为租户、来源和外部事件 ID。相同 ID 与相同内容重复提交返回 `False`；内容冲突报错。每次领取使用独立租约，超时任务可重新领取，旧持有者失去提交资格。
+每次应用装配明确绑定租户、事件来源和工作流。`Event` 的身份为租户、来源和外部事件 ID。相同 ID 与相同内容重复提交返回 `False`，内容冲突报错。每次领取使用独立租约，超时任务可重新领取，旧持有者失去提交资格。
+
+## 运行一次签收提醒
+
+使用单独的终端命令模拟三个进程。命令中的示例数据固定，建议首次在空目录执行。`submit` 从标准输入读取一条外部消息，`work` 处理到当前没有可领取的任务后返回。
+
+```powershell
+'{"tenant_id":"shop","source":"carrier","event_id":"event-1","kind":"tracking.requested","occurred_at":"2026-12-13T09:00:00Z","correlation_id":"ORD-1001"}' | python -m arcloom_durable submit
+python -m arcloom_durable work
+'{"tenant_id":"shop","source":"carrier","event_id":"event-2","kind":"order.delivered","occurred_at":"2026-12-13T10:00:00Z","correlation_id":"ORD-1001"}' | python -m arcloom_durable submit
+python -m arcloom_durable work
+python -m arcloom_durable send
+python -m arcloom_durable receipts
+python -m arcloom_durable status ORD-1001
+```
+
+第一次运行返回 `waiting`，第二次返回 `completed`，两次运行 ID 不同，`strategy_steps` 分别是 1 和 2。`send` 在本地 SQLite 回执表模拟独立的通知接收端，按 `message_id` 去重。所有命令接受前置选项 `--db PATH`，默认路径为 `results/alerts.sqlite`。复跑新案例请换数据库文件或同时更换事件 ID 和关联编号。
+
+## 接入应用
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from arcloom import Profile, Stage
+from arcloom.contracts import Reply, Task
+from arcloom_durable import Event, Store, Worker, Workflow
+
+
+class Review:
+    name = "review@1"
+
+    def step(self, session, stage):
+        if stage.name == "start":
+            return Stage("finish", {"draft": session.task.request}, wait_for="reviewed")
+        return Reply(stage.data["draft"] + session.event["payload"]["note"])
+
+
+flow = Workflow(
+    profile=Profile("review", strategy=Review()),
+    version="1",
+    start_kind="draft",
+    signals=("reviewed",),
+    make_task=lambda event: Task(event.correlation_id, event.payload["text"]),
+)
+with TemporaryDirectory() as directory:
+    queue = Store(Path(directory) / "work.sqlite", "example", "editor", flow)
+    queue.submit(Event("example", "editor", "a", "draft", "2026-01-01T10:00:00Z", "one", {"text": "Hi"}))
+    assert Worker(queue).run_once().status == "waiting"
+    queue.submit(Event("example", "editor", "b", "reviewed", "2026-01-01T11:00:00Z", "one", {"note": "!"}))
+    result = Worker(queue).run_once()
+    assert (result.answer, result.strategy_steps) == ("Hi!", 2)
+    captured = []
+    Worker(queue).deliver_once(captured.append)
+    assert captured[0].answer == "Hi!"
+    trace = []
+    cursor = queue.replay(trace.append)
+    assert any(event.kind == "run_resumed" for event in trace)
+```
+
+## 操作语义
+
+- `Store` 对一个数据库文件中的租户、来源和 Profile 名划分工作流。`correlation_id` 唯一标识一次业务流程。重复开始、早于水位的旧消息和已结束流程的后续消息标为 `ignored`。先到的唤醒消息保留在收件箱，等开始消息和匹配的等待阶段都已提交才可领取。`occurred_at` 使用带时区的 ISO 时间，使用来源时间判断新旧。
+- `submit(..., delay=30)` 将可领取时间延后 30 秒。`work --follow` 轮询可领取的任务。`run_once()` 无任务时返回 `None`。正常业务结果以运行状态为准，执行异常按指数退避重试，默认最多 5 次，单次退避上限 300 秒。默认租约 60 秒，心跳续约，过期持有者的提交被拒绝。`status ID` 检查记录，`redrive inbox 1` 或 `redrive outbox 1` 在排障后重新排入对应编号的死信。
+- `Worker` 在完整的顶层步骤之间提交检查点。新尝试重建插件和资源，累计预算、阶段、任务、工具观察和反馈从数据库恢复。变更语义时更换 `Workflow.version`。不兼容的任务需先使用匹配版本处理。阶段数据支持 JSON 值、元组、内核记录和显式登记的 dataclass。组合策略传 `checkpoint_types=arcloom_compose.CHECKPOINT_TYPES`，反思策略可追加 `arcloom_reflection.Revision`。自定义循环请以分步策略接入。
+- 工具可把 `invocation.operation_id` 传给下游作为幂等键。已经确认的结果按操作位置、工具版本和参数核验后复用。进程中断时结果未知的工具需要对账，可通过 `status` 查看 `unresolved`，获得可信回执后用 `store.reconcile(operation, confirmed_result)` 补记结果。仅把可安全重做的工具放入 `repeatable_tools`。未完成步骤中的模型调用等计算可能重做，已记录的调用继续计入预算。
+- 任务完成、收件确认和生成发件记录在同一事务内提交。`deliver_once(send)` 在外部调用成功后确认，发送回调失败应抛出异常。若发送成功后崩溃，接收者可能再次收到同一 `message_id`，需以该键去重。稳定业务结果和发送回执分开核对。
+- `replay` 按数据库游标回读已提交的 Trace，可指定 `--run-id ID` 或 `--after N`。最后一个游标写入标准错误。`Worker(store, observer=bus)` 可同时连接 arcloom-events，`store.replay(bus, after=cursor)` 可补读。`events` 导出输入日志，`rebuild NEW.sqlite` 按接收次序在新文件中重算本地示例，不投递通知。重算不复刻原始墙钟延迟和中断。
+- `serve --port 8765` 在 `127.0.0.1` 接收 `POST /events`，请求体最大 64 KiB。收发双方通过 `ARCLOOM_WEBHOOK_KEY` 共享每个来源独立的签名密钥。把上面任一 `submit` 替换成 `post --port 8765` 即可签名发送。请求头 `X-ArcLoom-Signature` 是 `sha256=` 加上原始请求体的 HMAC-SHA256 十六进制摘要。返回 202 表示已落盘，200 表示相同消息已接收。收件进程和 `work --follow` 可分开重启。
+- 文件包含请求、状态、回执和轨迹。服务和工作进程使用同一台主机的本地文件，使用应用自己的访问控制和保留策略。示例只产生本地通知记录。

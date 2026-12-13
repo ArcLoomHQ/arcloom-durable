@@ -74,3 +74,11 @@ class StoreTests(unittest.TestCase):
         self.assertIsNone(self.store.claim())
         self.store.submit(event())
         self.assertIsNotNone(self.store.claim())
+
+    def test_pending_old_version_does_not_block_new_instances(self):
+        self.store.submit(event())
+        next_version = self.open(version="2")
+        next_version.submit(event("new", correlation="new-order"))
+        item = next_version.claim()
+        self.assertIn("new-order", item.body)
+        self.assertEqual(self.store.claim().row, 1)

@@ -154,7 +154,8 @@ class Store:
                     f"""SELECT q.*, j.version AS job_version FROM inbox q LEFT JOIN jobs j ON j.job=q.job
                         WHERE {ready} AND ((j.job IS NULL AND q.starts=1) OR j.current=q.id OR
                         (j.status='waiting' AND q.kind=j.wait_kind AND q.occurred>=j.watermark))
-                        ORDER BY q.due,q.id LIMIT 1""", params,
+                        ORDER BY (q.version=? AND (j.version IS NULL OR j.version=?)) DESC,
+                        q.due,q.id LIMIT 1""", (*params, self.workflow.version, self.workflow.version),
                 ).fetchone()
             else:
                 row = db.execute(
@@ -251,6 +252,8 @@ class Store:
                    WHERE i.job=? AND t.sequence=1 ORDER BY t.id""", (job,),
             )
             job_info = dict(result) if result else None
+            if job_info and job_info["status"] == "active" and any(item["status"] == "dead" for item in entries):
+                job_info["status"] = "dead"
             if job_info and job_info["result"]:
                 job_info["result"] = json.loads(job_info["result"])
             return {
