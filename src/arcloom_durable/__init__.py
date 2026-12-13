@@ -2,5 +2,6 @@
 
 from .storage import Store
 from .types import Event, LeaseLost, Message, UncertainEffect, VersionMismatch, Workflow
+from .worker import Worker
 
-__all__ = ["Event", "LeaseLost", "Message", "Store", "UncertainEffect", "VersionMismatch", "Workflow"]
+__all__ = ["Worker", "Event", "LeaseLost", "Message", "Store", "UncertainEffect", "VersionMismatch", "Workflow"]

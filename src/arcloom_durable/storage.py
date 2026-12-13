@@ -14,7 +14,8 @@ from uuid import uuid4
 
 from arcloom.trace import TraceEvent
 
-from .types import Event, LeaseLost, VersionMismatch, Workflow, identity, require_text
+from .codec import Codec
+from .types import Event, LeaseLost, VersionMismatch, Workflow, encode, identity, require_text
 
 
 SCHEMA = """
@@ -38,7 +39,7 @@ CREATE TABLE IF NOT EXISTS traces (
 );
 CREATE INDEX IF NOT EXISTS trace_stream ON traces(scope,id);
 CREATE TABLE IF NOT EXISTS effects (
-    operation TEXT PRIMARY KEY, signature TEXT NOT NULL, result TEXT
+    operation TEXT PRIMARY KEY, event_row INTEGER NOT NULL, signature TEXT NOT NULL, result TEXT
 );
 CREATE TABLE IF NOT EXISTS outbox (
     id INTEGER PRIMARY KEY, scope TEXT NOT NULL, job TEXT UNIQUE NOT NULL,
@@ -215,6 +216,20 @@ class Store:
             for row in db.execute("SELECT body FROM inbox WHERE scope=? ORDER BY id", (self.scope,)):
                 yield Event(**json.loads(row["body"]))
 
+    def reconcile(self, operation: str, confirmed_result: dict) -> None:
+        """Record a verified result for an uncertain operation on a stopped delivery."""
+        if not isinstance(confirmed_result, dict):
+            raise TypeError("Expected the confirmed tool result as a dictionary")
+        saved = encode(Codec(self.workflow.checkpoint_types).pack(confirmed_result))
+        with self.write() as db:
+            change = db.execute(
+                """UPDATE effects SET result=? WHERE operation=? AND result IS NULL AND event_row IN
+                   (SELECT id FROM inbox WHERE scope=? AND version=? AND status IN ('pending','dead'))""",
+                (saved, operation, self.scope, self.workflow.version),
+            )
+            if not change.rowcount:
+                raise ValueError("No unresolved operation on a stopped delivery in this workflow")
+
     def status(self, correlation_id):
         job = identity(self.scope, correlation_id)
         with closing(self.connect()) as db:
@@ -227,6 +242,10 @@ class Store:
             outbox = db.execute(
                 "SELECT id,status,attempts,error FROM outbox WHERE job=?", (job,),
             ).fetchall()
+            unresolved = db.execute(
+                """SELECT e.operation,e.signature,i.event_id FROM effects e JOIN inbox i ON i.id=e.event_row
+                   WHERE i.job=? AND e.result IS NULL AND i.status IN ('pending','dead')""", (job,),
+            ).fetchall()
             runs = db.execute(
                 """SELECT i.event_id,t.run_id FROM traces t JOIN inbox i ON i.id=t.event_row
                    WHERE i.job=? AND t.sequence=1 ORDER BY t.id""", (job,),
@@ -237,4 +256,5 @@ class Store:
             return {
                 "job": job_info, "inbox": list(map(dict, entries)),
                 "outbox": list(map(dict, outbox)), "runs": list(map(dict, runs)),
+                "unresolved": list(map(dict, unresolved)),
             }
