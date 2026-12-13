@@ -69,6 +69,10 @@ with TemporaryDirectory() as directory:
 
 ## 操作语义
 
+`worker.run_once(event_id=...)` 只领取指定的可执行消息。调用方为不同请求准备不同上下文时，重发旧请求只会查看自己的事件。省略 ID 则继续按队列顺序领取。
+
+应用要在确认收件的同一事务里记录会话轮次时，可使用 `Worker(store, result_sink=save)`。`save(db, event, result)` 接收当前 SQLite 连接、事件和运行结果，所有状态都可写入。回调只执行本地数据库写入，提交与回滚交给 Worker。回调抛错时收件确认和应用写入一起回滚，再按原策略重试。传入回调后由它接管结果投递，省略时仍写入默认发件箱。
+
 - `Store` 对一个数据库文件中的租户、来源和 Profile 名划分工作流。`correlation_id` 唯一标识一次业务流程。重复开始、早于水位的旧消息和已结束流程的后续消息标为 `ignored`。先到的唤醒消息保留在收件箱，等开始消息和匹配的等待阶段都已提交才可领取。`occurred_at` 使用带时区的 ISO 时间，使用来源时间判断新旧。
 - `submit(..., delay=30)` 将可领取时间延后 30 秒。`work --follow` 轮询可领取的任务。`run_once()` 无任务时返回 `None`。正常业务结果以运行状态为准，执行异常按指数退避重试，默认最多 5 次，单次退避上限 300 秒。默认租约 60 秒，心跳续约，过期持有者的提交被拒绝。`status ID` 检查记录，`redrive inbox 1` 或 `redrive outbox 1` 在排障后重新排入对应编号的死信。
 - `Worker` 在完整的顶层步骤之间提交检查点。新尝试重建插件和资源，累计预算、阶段、任务、工具观察和反馈从数据库恢复。变更语义时更换 `Workflow.version`。不兼容的任务需先使用匹配版本处理。阶段数据支持 JSON 值、元组、内核记录和显式登记的 dataclass。组合策略传 `checkpoint_types=arcloom_compose.CHECKPOINT_TYPES`，反思策略可追加 `arcloom_reflection.Revision`。自定义循环请以分步策略接入。

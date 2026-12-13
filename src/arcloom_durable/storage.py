@@ -136,9 +136,11 @@ class Store:
             )
             return True
 
-    def claim(self, table="inbox"):
+    def claim(self, table="inbox", *, event_id=None):
         if table not in ("inbox", "outbox"):
             raise ValueError("Unknown queue")
+        if event_id is not None and table != "inbox":
+            raise ValueError("Only inbox claims accept an event ID")
         with self.write() as db:
             now = self.clock()
             db.execute(
@@ -150,6 +152,9 @@ class Store:
                         OR (q.status='running' AND q.expires<=?))"""
             params = (self.scope, now, now)
             if table == "inbox":
+                if event_id is not None:
+                    ready += " AND q.event_id=?"
+                    params += (event_id,)
                 row = db.execute(
                     f"""SELECT q.*, j.version AS job_version FROM inbox q LEFT JOIN jobs j ON j.job=q.job
                         WHERE {ready} AND ((j.job IS NULL AND q.starts=1) OR j.current=q.id OR

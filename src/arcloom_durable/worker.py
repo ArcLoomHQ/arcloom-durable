@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 from threading import Event as ThreadEvent, Thread
@@ -16,6 +17,9 @@ from arcloom.trace import TraceEvent
 from .codec import Codec
 from .storage import Lease, Store
 from .types import Event, LeaseLost, Message, UncertainEffect, encode, identity
+
+
+ResultSink = Callable[[sqlite3.Connection, Event, RunResult], None]
 
 
 @contextmanager
@@ -40,10 +44,11 @@ def _heartbeat(store: Store, lease: Lease):
 
 
 class _Attempt:
-    def __init__(self, store: Store, lease: Lease, observer):
+    def __init__(self, store: Store, lease: Lease, observer, result_sink: Optional[ResultSink]):
         self.store = store
         self.lease = lease
         self.observer = observer
+        self.result_sink = result_sink
         self.codec = Codec(store.workflow.checkpoint_types)
         executor = store.workflow.profile.executor
         self.executor = executor if executor is not None else LocalExecutor()
@@ -144,7 +149,9 @@ class _Attempt:
                    AND (starts=1 OR occurred<? OR ?)""",
                 (self.lease.job, event.instant.timestamp(), not waiting),
             )
-            if result.status == "completed":
+            if self.result_sink is not None:
+                self.result_sink(db, event, result)
+            elif result.status == "completed":
                 message = Message(
                     identity(self.lease.job, "completed"), event.tenant_id, event.source,
                     event.correlation_id, result.state.task.task_id, result.answer or "",
@@ -171,13 +178,22 @@ class _Attempt:
 class Worker:
     """Run ready messages and dispatch committed notifications independently."""
 
-    def __init__(self, store: Store, *, observer: Optional[Callable[[TraceEvent], None]] = None):
+    def __init__(
+        self, store: Store, *, observer: Optional[Callable[[TraceEvent], None]] = None,
+        result_sink: Optional[ResultSink] = None,
+    ):
+        """Optionally replace outbox delivery with an atomic application write.
+
+        The sink receives the open SQLite transaction, incoming event and result
+        for each status. It must leave commit and rollback to the worker.
+        """
         self.store = store
         self.observer = observer
+        self.result_sink = result_sink
 
     @contextmanager
-    def _claim(self, table: str):
-        lease = self.store.claim(table)
+    def _claim(self, table: str, *, event_id=None):
+        lease = self.store.claim(table, event_id=event_id)
         if lease is None:
             yield None
             return
@@ -190,12 +206,12 @@ class Worker:
             self.store.fail(lease, error)
             raise
 
-    def run_once(self) -> Optional[RunResult]:
-        """Process at most one event. An exception schedules a bounded retry and propagates."""
-        with self._claim("inbox") as lease:
+    def run_once(self, *, event_id: Optional[str] = None) -> Optional[RunResult]:
+        """Process one ready input, optionally only the specified ID. Exceptions trigger bounded retries."""
+        with self._claim("inbox", event_id=event_id) as lease:
             if lease is None:
                 return None
-            return _Attempt(self.store, lease, self.observer).run()
+            return _Attempt(self.store, lease, self.observer, self.result_sink).run()
 
     def deliver_once(self, send: Callable[[Message], None]) -> Optional[Message]:
         """Acknowledge only after send succeeds. Receivers must deduplicate message_id."""

@@ -31,6 +31,40 @@ def record(key, kind="track", minute=1, correlation="parcel"):
 
 
 class WorkerTests(unittest.TestCase):
+    def test_claim_does_not_use_another_request_context(self):
+        self.store.submit(record("initial"))
+        self.store.submit(record("resume", "delivered", 2))
+        worker = Worker(self.store)
+        self.assertIsNone(worker.run_once(event_id="resume"))
+        self.assertEqual(worker.run_once(event_id="initial").status, "waiting")
+        self.assertIsNone(worker.run_once(event_id="initial"))
+        self.assertEqual(worker.run_once(event_id="resume").status, "completed")
+
+    def test_result_sink_commits_with_ack_and_replaces_the_outbox(self):
+        with self.store.write() as db:
+            db.execute("CREATE TABLE results (event_id TEXT PRIMARY KEY,status TEXT)")
+
+        def save(db, event, result):
+            db.execute("INSERT INTO results VALUES (?,?)", (event.event_id, result.status))
+
+        def fail(db, event, result):
+            save(db, event, result)
+            raise RuntimeError("failed to record")
+
+        self.store.submit(record("start"))
+        self.store.submit(record("wake", "delivered", 2))
+        worker = Worker(self.store, result_sink=save)
+        self.assertEqual(worker.run_once().status, "waiting")
+        with self.assertRaisesRegex(RuntimeError, "failed to record"):
+            Worker(self.store, result_sink=fail).run_once()
+        self.assertEqual(self.store.status("parcel")["inbox"][-1]["status"], "pending")
+        self.time += 2
+        self.assertEqual(worker.run_once().status, "completed")
+        with self.store.write() as db:
+            rows = db.execute("SELECT status FROM results ORDER BY rowid")
+            self.assertEqual([row[0] for row in rows], ["waiting", "completed"])
+        self.assertEqual(self.store.status("parcel")["outbox"], [])
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
