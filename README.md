@@ -35,6 +35,8 @@ delivered ORD-1001
 
 ## 使用说明
 
+`arcloom_durable.archive.Archive(store)` 为应用保留额外检查点副本。put 返回内容摘要，load 先调用 permit 再校验完整性。prune 默认只列出指定时间前的未固定副本，显式 apply=True 才清理。不会改动现役任务或执行旧操作。数据库包含原始输入，访问控制与加密由部署方负责。
+
 ### 本地任务管理
 
 `arcloom_durable.commands.management(store, token, permitted)` 绑定回环网卡，要求独立令牌和任务授权函数。用 POST /tasks 发送 id 和 action，支持 status、pause、resume、cancel，默认不返回任务原文。应用负责管理令牌和用户身份。`store.backup(new_path)` 通过 SQLite 的在线备份接口复制整个数据库，只写入不存在的路径并复查完整性。备份包含所有租户的数据，应限制存放位置。恢复演练请隔离外部投递，勿让副本直接处理真实写操作。
