@@ -2,7 +2,7 @@
 
 用本地 SQLite 保存外部事件、运行检查点和投递记录，支持跨进程唤醒和重放。
 
-**Python 3.9+** · [版本 0.1.2](pyproject.toml) · [源码](src/) · [ArcLoom 内核](https://github.com/ArcLoomHQ/arcloom) · [Apache-2.0](LICENSE)
+**Python 3.9+** · [版本 0.1.3](pyproject.toml) · [源码](src/) · [ArcLoom 内核](https://github.com/ArcLoomHQ/arcloom) · [Apache-2.0](LICENSE)
 
 ## 安装
 
