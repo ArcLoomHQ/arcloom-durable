@@ -2,7 +2,7 @@
 
 用本地 SQLite 保存外部事件、运行检查点和投递记录，支持跨进程唤醒和重放。
 
-**Python 3.9+** · [版本 0.1.4](pyproject.toml) · [源码](src/) · [ArcLoom 内核](https://github.com/ArcLoomHQ/arcloom) · [Apache-2.0](LICENSE)
+**Python 3.9+** · [版本 0.1.5](pyproject.toml) · [源码](src/) · [ArcLoom 内核](https://github.com/ArcLoomHQ/arcloom) · [Apache-2.0](LICENSE)
 
 ## 安装
 
@@ -123,6 +123,12 @@ with TemporaryDirectory() as directory:
 - `replay` 按数据库游标回读已提交的 Trace，可指定 `--run-id ID` 或 `--after N`。最后一个游标写入标准错误。`Worker(store, observer=bus)` 可同时连接 arcloom-events，`store.replay(bus, after=cursor)` 可补读。`events` 导出输入日志，`rebuild NEW.sqlite` 按接收次序在新文件中重算本地示例，不投递通知。重算不复刻原始墙钟延迟和中断。
 - `serve --port 8765` 在 `127.0.0.1` 接收 `POST /events`，请求体最大 64 KiB。收发双方通过 `ARCLOOM_WEBHOOK_KEY` 共享每个来源独立的签名密钥。把上面任一 `submit` 替换成 `post --port 8765` 即可签名发送。请求头 `X-ArcLoom-Signature` 是 `sha256=` 加上原始请求体的 HMAC-SHA256 十六进制摘要。返回 202 表示已落盘，200 表示相同消息已接收。收件进程和 `work --follow` 可分开重启。
 - 文件包含请求、状态、回执和轨迹。服务和工作进程使用同一台主机的本地文件，使用应用自己的访问控制和保留策略。示例只产生本地通知记录。
+
+### 任务控制与离线分支
+
+`management(store, token, permitted, operations=("create", "signal/approved", "result", "failures"))` 按需扩展本机 `POST /tasks`。只有工作流声明的信号可用。每次分别检查凭据和 `permitted(id, action)`。创建和信号请求使用 `id`、`action`、`event_id`、带时区的 `occurred_at` 与可选 `payload`，服务端绑定租户与来源。读取答复必须单独授权 `result`。不要把本机凭据用于公网。
+
+`archive.fork(ref, label, permit=..., readers={"lookup"})` 只接受有身份的 v2 快照。用 `read(call_id, name, arguments)` 回读已记录的唯一成功结果，每次重新鉴权。旧记录无调用 ID、读参数不同、写操作或重复 ID 都不能触发真实执行。分支存活期由调用方在 `put` 时选择 `pin=True` 保留。SQLite 的 `store.write(lease)` 在进事务和提交前两次校验，持有者过期则回滚。外部写库需独立处理租约。[验收](tests/test_boundaries.py)
 
 ## 测试与验证
 

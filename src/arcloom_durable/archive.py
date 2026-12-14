@@ -41,10 +41,24 @@ class Archive:
         body = record[0]
         if identity(self.store.scope, body) != ref:
             raise ValueError("Damaged snapshot")
-        point = self.codec.unpack(json.loads(body))
+        encoded = json.loads(body)
+        if (not isinstance(encoded, list) or len(encoded) != 2 or not isinstance(encoded[1], dict)
+                or encoded[1].get("format_version") != 2 or not encoded[1].get("identity")):
+            raise ValueError("Missing snapshot version or identity")
+        try:
+            point = self.codec.unpack(encoded)
+        except (KeyError, TypeError, AttributeError) as error:
+            raise ValueError("Invalid snapshot fields") from error
         if not isinstance(point, Checkpoint) or point.format_version != 2 or not point.identity:
             raise ValueError("Incompatible snapshot version")
         return point
+
+    def fork(self, ref, label, *, permit, readers):
+        """Create an isolated, read-only candidate input. No executor or writer is available."""
+        if not isinstance(label, str) or not label.strip() or isinstance(readers, str):
+            raise ValueError("Expected candidate label and collection of permitted read tools")
+        point = self.load(ref, permit=permit)
+        return Replay(self, ref, label, point.stage.name, frozenset(readers), permit)
 
     def prune(self, before, *, apply=False):
         """Preserve explicitly pinned snapshots. Live job records are stored separately."""
@@ -56,3 +70,25 @@ class Archive:
                 db.executemany("DELETE FROM archived_points WHERE scope=? AND ref=? AND pinned=0",
                                [(self.store.scope, row[0]) for row in rows])
         return [row[0] for row in rows]
+
+
+class Replay:
+    """Resolve only recorded, successful, named calls with matching arguments."""
+
+    def __init__(self, archive, ref, label, stage, readers, permit):
+        self._archive, self._ref = archive, ref
+        self.label, self.stage = label, stage
+        self._readers, self._permit = readers, permit
+
+    def read(self, call_id, name, arguments):
+        from arcloom.contracts import LinkedObservation
+
+        point = self._archive.load(self._ref, permit=self._permit)
+        if name not in self._readers or any(e["tool"] == name for e in point.effects):
+            raise PermissionError("Only allow-listed recorded reads are available")
+        matches = [item for item in point.state.history if isinstance(item, LinkedObservation)
+                   and call_id and item.call_id == call_id and item.tool == item.requested_tool == name
+                   and encode(item.arguments) == encode(arguments) and item.failure is None]
+        if len(matches) != 1:
+            raise LookupError("Missing or ambiguous recorded read")
+        return matches[0].result

@@ -105,8 +105,12 @@ class Store:
         with closing(self.connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             if lease:
-                self.renew(db, lease)
+                deadline = self.renew(db, lease)
             yield db
+            # BEGIN IMMEDIATE excludes a second writer. A completion may already
+            # have cleared the token, so check the original renewal deadline.
+            if lease and self.clock() >= deadline:
+                raise LeaseLost("Lease expired before commit")
             db.commit()
 
     def renew(self, db, lease):
@@ -119,6 +123,7 @@ class Store:
         )
         if not changed.rowcount:
             raise LeaseLost("Expired or replaced lease")
+        return now + self.lease_seconds
 
     def command(self, correlation_id, action):
         """Persist one scoped control request. Terminal cancellation cannot be reversed."""
