@@ -19,6 +19,13 @@ from .types import Event, LeaseLost, VersionMismatch, Workflow, encode, identity
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS controls (
+    job TEXT PRIMARY KEY, command TEXT NOT NULL, priority INTEGER NOT NULL, requested REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS approvals (
+    scope TEXT NOT NULL, request TEXT NOT NULL, actor TEXT NOT NULL, digest TEXT NOT NULL,
+    deadline REAL NOT NULL, status TEXT NOT NULL, note TEXT NOT NULL, PRIMARY KEY(scope,request)
+);
 CREATE TABLE IF NOT EXISTS inbox (
     id INTEGER PRIMARY KEY, scope TEXT NOT NULL, job TEXT NOT NULL,
     tenant TEXT NOT NULL, source TEXT NOT NULL, event_id TEXT NOT NULL,
@@ -103,7 +110,48 @@ class Store:
         if not changed.rowcount:
             raise LeaseLost("Expired or replaced lease")
 
-    def submit(self, event: Event, *, delay: float = 0) -> bool:
+    def command(self, correlation_id, action):
+        """Persist one scoped control request. Terminal cancellation cannot be reversed."""
+        if action not in ("pause", "resume", "cancel"):
+            raise ValueError("Unsupported control")
+        job = identity(self.scope, correlation_id)
+        with self.write() as db:
+            target = db.execute("SELECT * FROM jobs WHERE job=?", (job,)).fetchone()
+            if not db.execute("SELECT 1 FROM inbox WHERE job=? AND version=?",
+                              (job, self.workflow.version)).fetchone():
+                raise KeyError(correlation_id)
+            if target and target["version"] != self.workflow.version:
+                raise VersionMismatch("Control version mismatch")
+            prior = db.execute("SELECT command FROM controls WHERE job=?", (job,)).fetchone()
+            if (target and target["status"] == "finished") or (prior and prior[0] == "cancel"):
+                return False
+            value = "" if action == "resume" else action
+            if (prior[0] if prior else "") == value:
+                return False
+            db.execute("""INSERT INTO controls VALUES(?,?,0,?) ON CONFLICT(job)
+                          DO UPDATE SET command=excluded.command,requested=excluded.requested""",
+                       (job, value, self.clock()))
+            if action == "resume":
+                db.execute("UPDATE inbox SET status='pending',due=? WHERE job=? AND status='paused'",
+                           (self.clock(), job))
+            if action == "cancel":
+                active = db.execute("SELECT 1 FROM inbox WHERE job=? AND status='running' AND expires>?",
+                                    (job, self.clock())).fetchone()
+                if not active:
+                    db.execute("""UPDATE inbox SET status='ignored', token=NULL WHERE job=?
+                                  AND status IN ('paused','pending','running','dead')""", (job,))
+                    db.execute("""INSERT INTO jobs(job,version,status,result,watermark)
+                                  VALUES(?,?,'finished',?,0) ON CONFLICT(job) DO UPDATE SET
+                                  status='finished',current=NULL,wait_kind=NULL,result=excluded.result""",
+                               (job, self.workflow.version, encode({"status":"cancelled"})))
+            return True
+
+    def requested(self, job):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT command FROM controls WHERE job=?", (job,)).fetchone()
+            return row[0] if row else ""
+
+    def submit(self, event: Event, *, delay: float = 0, priority: int = 0) -> bool:
         """Commit before acknowledging. Return False for an identical redelivery."""
         if (event.tenant_id, event.source) != (self.tenant, self.source):
             raise ValueError("Wrong tenant or source")
@@ -111,6 +159,8 @@ class Store:
             raise ValueError("Unregistered event kind")
         if not math.isfinite(delay) or delay < 0:
             raise ValueError("Invalid delay")
+        if type(priority) is not int or not 0 <= priority <= 9:
+            raise ValueError("Expected priority 0 through 9")
         body = event.body()
         job = identity(self.scope, event.correlation_id)
         with self.write() as db:
@@ -123,6 +173,8 @@ class Store:
                     raise ValueError("Conflicting event identity")
                 return False
             starts = event.kind == self.workflow.start_kind
+            if starts:
+                db.execute("INSERT OR IGNORE INTO controls VALUES(?, '', ?, ?)", (job, priority, self.clock()))
             occurred = event.instant.timestamp()
             current = db.execute("SELECT * FROM jobs WHERE job=?", (job,)).fetchone()
             if current and current["version"] != self.workflow.version:
@@ -157,10 +209,12 @@ class Store:
                     params += (event_id,)
                 row = db.execute(
                     f"""SELECT q.*, j.version AS job_version FROM inbox q LEFT JOIN jobs j ON j.job=q.job
-                        WHERE {ready} AND ((j.job IS NULL AND q.starts=1) OR j.current=q.id OR
+                        LEFT JOIN controls c ON c.job=q.job
+                        WHERE {ready} AND COALESCE(c.command,'')!='pause' AND ((j.job IS NULL AND q.starts=1) OR j.current=q.id OR
                         (j.status='waiting' AND q.kind=j.wait_kind AND q.occurred>=j.watermark))
                         ORDER BY (q.version=? AND (j.version IS NULL OR j.version=?)) DESC,
-                        q.due,q.id LIMIT 1""", (*params, self.workflow.version, self.workflow.version),
+                        (q.due - 30 * COALESCE(c.priority,0)),q.id LIMIT 1""",
+                    (*params, self.workflow.version, self.workflow.version),
                 ).fetchone()
             else:
                 row = db.execute(
@@ -262,7 +316,7 @@ class Store:
             if job_info and job_info["result"]:
                 job_info["result"] = json.loads(job_info["result"])
             return {
-                "job": job_info, "inbox": list(map(dict, entries)),
+                "control": self.requested(job), "job": job_info, "inbox": list(map(dict, entries)),
                 "outbox": list(map(dict, outbox)), "runs": list(map(dict, runs)),
                 "unresolved": list(map(dict, unresolved)),
             }

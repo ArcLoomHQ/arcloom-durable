@@ -2,7 +2,7 @@
 
 用本地 SQLite 保存外部事件、运行检查点和投递记录，支持跨进程唤醒和重放。
 
-**Python 3.9+** · [版本 0.1.1](pyproject.toml) · [源码](src/) · [ArcLoom 内核](https://github.com/ArcLoomHQ/arcloom) · [Apache-2.0](LICENSE)
+**Python 3.9+** · [版本 0.1.2](pyproject.toml) · [源码](src/) · [ArcLoom 内核](https://github.com/ArcLoomHQ/arcloom) · [Apache-2.0](LICENSE)
 
 ## 安装
 
@@ -34,6 +34,12 @@ delivered ORD-1001
 ```
 
 ## 使用说明
+
+### 持久控制与审批
+
+Store.command(correlation_id, action) 支持 pause、resume、cancel，命令持久化，按原作用域处理。暂停等待阶段边界，resume 重新排队，cancel 对已交付的结果不生效。演示 CLI 对应 `python -m arcloom_durable --db results/alerts.sqlite pause ORD-1001`。submit 可传 0–9 级 priority，按到期时间减每级 30 秒排序，延时任务仍要到期才可领取。
+
+`arcloom_durable.approval.Approvals` 将任务、审批人、业务版本和最终工具名与参数摘要绑定。使用 request、decide、consume 依次创建、批准或拒绝和一次性使用。handoff 可在未决状态交接审批。调用方提供已经认证的身份和最新版本，变更后须重新申请。
 
 ArcLoom 的本地持久事件组件。使用 Python 3.9+、SQLite 和同级目录的 [ArcLoom](https://github.com/ArcLoomHQ/arcloom)。
 

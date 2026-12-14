@@ -9,7 +9,7 @@ from dataclasses import asdict, replace
 from threading import Event as ThreadEvent, Thread
 from typing import Callable, Optional
 
-from arcloom import Checkpoint
+from arcloom import Checkpoint, RunControl
 from arcloom.contracts import RunResult, Task
 from arcloom.services import LocalExecutor
 from arcloom.trace import TraceEvent
@@ -130,11 +130,22 @@ class _Attempt:
         return result
 
     def finish(self, event: Event, result: RunResult):
+        if result.status == "paused":
+            with self.store.write(self.lease) as db:
+                cmd = db.execute("SELECT command FROM controls WHERE job=?", (self.lease.job,)).fetchone()
+                state = "paused" if cmd and cmd[0] == "pause" else "pending"
+                db.execute("UPDATE jobs SET status=?, checkpoint=? WHERE job=?",
+                           (state, encode(self.codec.pack(result.checkpoint)), self.lease.job))
+                db.execute("UPDATE inbox SET status=?, token=NULL, attempts=attempts-1 WHERE id=?",
+                           (state, self.lease.row))
+            return
         waiting = result.status == "waiting"
         snapshot = encode(self.codec.pack(result.checkpoint)) if waiting else None
         info = encode({
             "run_id": result.run_id, "status": result.status, "answer": result.answer,
             "strategy_steps": result.strategy_steps, "steps": result.steps, "tool_calls": result.tool_calls,
+            "tree_tokens": result.tree_tokens, "missing_usage": result.missing_usage,
+            "tree_steps": result.tree_steps, "tree_tool_calls": result.tree_tool_calls, "effects": result.effects,
         })
         with self.store.write(self.lease) as db:
             db.execute(
@@ -169,6 +180,7 @@ class _Attempt:
         profile = replace(self.store.workflow.profile, executor=self)
         result = profile.build(trace=self.trace).run(
             task, resume=self.resume, event=asdict(event), on_checkpoint=self.save,
+            control=RunControl(poll=lambda: self.store.requested(self.lease.job)),
             recover_tool=self.recover_tool if self.resume else None,
         )
         self.finish(event, result)

@@ -30,6 +30,8 @@ def parse_args():
     commands.add_parser("send", help="Deliver available messages to the local receiver")
     commands.add_parser("receipts")
     commands.add_parser("events", help="Export external events as JSON lines")
+    for action in ("pause", "resume", "cancel"):
+        commands.add_parser(action).add_argument("correlation_id")
     status = commands.add_parser("status")
     status.add_argument("correlation_id")
     replay = commands.add_parser("replay", help="Replay stored trace entries without running tools")
@@ -114,6 +116,8 @@ def main():
             print(encode(asdict(message)))
     elif args.action == "receipts":
         print(encode(LocalReceiver(store).records()))
+    elif args.action in ("pause", "resume", "cancel"):
+        print(encode({"changed": store.command(args.correlation_id, args.action)}))
     elif args.action == "status":
         print(encode(store.status(args.correlation_id)))
     elif args.action == "events":
