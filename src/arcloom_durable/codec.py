@@ -3,7 +3,7 @@
 from dataclasses import fields
 
 from arcloom import Checkpoint, Stage
-from arcloom.contracts import Failure, Feedback, Limits, Observation, State, Task
+from arcloom.contracts import Failure, Feedback, Limits, LinkedObservation, Observation, State, Task
 
 
 def _key(cls):
@@ -13,7 +13,7 @@ def _key(cls):
 class Codec:
     def __init__(self, extra=()):
         self.types = {}
-        for cls in (Checkpoint, Stage, Failure, Feedback, Limits, Observation, State, Task, *extra):
+        for cls in (Checkpoint, Stage, Failure, Feedback, Limits, LinkedObservation, Observation, State, Task, *extra):
             fields(cls)
             if _key(cls) in self.types:
                 raise ValueError("Duplicate checkpoint type")

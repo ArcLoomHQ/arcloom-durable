@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arcloom-durable"
-version = "0.1.3"
+version = "0.1.4"
 description = "SQLite inbox, checkpoints, event replay and transactional outbox for ArcLoom."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-dependencies = ["arcloom>=0.1.8,<0.2"]
+dependencies = ["arcloom>=0.1.9,<0.2"]
 
 [project.scripts]
 arcloom-durable = "arcloom_durable.__main__:main"

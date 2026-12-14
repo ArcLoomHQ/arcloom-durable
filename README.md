@@ -2,7 +2,7 @@
 
 用本地 SQLite 保存外部事件、运行检查点和投递记录，支持跨进程唤醒和重放。
 
-**Python 3.9+** · [版本 0.1.3](pyproject.toml) · [源码](src/) · [ArcLoom 内核](https://github.com/ArcLoomHQ/arcloom) · [Apache-2.0](LICENSE)
+**Python 3.9+** · [版本 0.1.4](pyproject.toml) · [源码](src/) · [ArcLoom 内核](https://github.com/ArcLoomHQ/arcloom) · [Apache-2.0](LICENSE)
 
 ## 安装
 
@@ -34,6 +34,8 @@ delivered ORD-1001
 ```
 
 ## 使用说明
+
+检查点编解码器支持带工具请求编号的 LinkedObservation。它按状态恢复原始参数，不能把数据库副本当成可分享的脱敏报告。
 
 `arcloom_durable.archive.Archive(store)` 为应用保留额外检查点副本。put 返回内容摘要，load 先调用 permit 再校验完整性。prune 默认只列出指定时间前的未固定副本，显式 apply=True 才清理。不会改动现役任务或执行旧操作。数据库包含原始输入，访问控制与加密由部署方负责。
 
