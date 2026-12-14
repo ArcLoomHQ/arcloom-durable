@@ -85,6 +85,16 @@ class Store:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
 
+    def backup(self, target):
+        """Take an online SQLite snapshot. Caller protects all data in the database."""
+        destination = Path(target)
+        destination.touch(exist_ok=False)
+        with closing(self.connect()) as source, closing(sqlite3.connect(destination)) as copy:
+            source.backup(copy)
+            if copy.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise RuntimeError("Snapshot did not pass integrity check")
+        return destination
+
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         db.row_factory = sqlite3.Row
@@ -146,8 +156,13 @@ class Store:
                                (job, self.workflow.version, encode({"status":"cancelled"})))
             return True
 
-    def requested(self, job):
+    def requested(self, job, lease=None):
         with closing(self.connect()) as db:
+            if lease and not db.execute(
+                "SELECT 1 FROM inbox WHERE id=? AND job=? AND scope=? AND token=? AND expires>?",
+                (lease.row, job, self.scope, lease.token, self.clock()),
+            ).fetchone():
+                raise LeaseLost("Control check lost the job lease")
             row = db.execute("SELECT command FROM controls WHERE job=?", (job,)).fetchone()
             return row[0] if row else ""
 

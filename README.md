@@ -35,6 +35,10 @@ delivered ORD-1001
 
 ## 使用说明
 
+### 本地任务管理
+
+`arcloom_durable.commands.management(store, token, permitted)` 绑定回环网卡，要求独立令牌和任务授权函数。用 POST /tasks 发送 id 和 action，支持 status、pause、resume、cancel，默认不返回任务原文。应用负责管理令牌和用户身份。`store.backup(new_path)` 通过 SQLite 的在线备份接口复制整个数据库，只写入不存在的路径并复查完整性。备份包含所有租户的数据，应限制存放位置。恢复演练请隔离外部投递，勿让副本直接处理真实写操作。
+
 ### 持久控制与审批
 
 Store.command(correlation_id, action) 支持 pause、resume、cancel，命令持久化，按原作用域处理。暂停等待阶段边界，resume 重新排队，cancel 对已交付的结果不生效。演示 CLI 对应 `python -m arcloom_durable --db results/alerts.sqlite pause ORD-1001`。submit 可传 0–9 级 priority，按到期时间减每级 30 秒排序，延时任务仍要到期才可领取。
