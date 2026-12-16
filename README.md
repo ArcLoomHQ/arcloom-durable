@@ -2,7 +2,7 @@
 
 用本地 SQLite 保存外部事件、运行检查点和投递记录，支持跨进程唤醒和重放。
 
-**Python 3.9+** · [版本 0.1.5](pyproject.toml) · [源码](src/) · [ArcLoom 内核](https://github.com/ArcLoomHQ/arcloom) · [Apache-2.0](LICENSE)
+**Python 3.9+** · [版本 0.1.6](pyproject.toml) · [源码](src/) · [ArcLoom 内核](https://github.com/ArcLoomHQ/arcloom) · [Apache-2.0](LICENSE)
 
 ## 安装
 
@@ -38,6 +38,12 @@ delivered ORD-1001
 检查点编解码器支持带工具请求编号的 LinkedObservation。它按状态恢复原始参数，不能把数据库副本当成可分享的脱敏报告。
 
 `arcloom_durable.archive.Archive(store)` 为应用保留额外检查点副本。put 返回内容摘要，load 先调用 permit 再校验完整性。prune 默认只列出指定时间前的未固定副本，显式 apply=True 才清理。不会改动现役任务或执行旧操作。数据库包含原始输入，访问控制与加密由部署方负责。
+
+### 0.1.6 的检查点兼容性
+
+配合 `arcloom 0.1.16`，未配置工具选择器的运行仍写入原来的版本 2 字段。配置 `select_tools` 的运行由[编解码器](src/arcloom_durable/codec.py)保留 `tool_selections`，包括显式空集合。旧读取器无法识别新增字段，切勿删除限制后降级。
+
+升级时同时安装 `arcloom>=0.1.16,<0.2`。每个工作进程按需使用 `Worker(store, select_tools=selector, authorize=authorize)`。工作进程为每次尝试新建控制对象，保留队列的取消和暂停轮询。恢复时内核取原选择与当前选择的交集，授权仍需独立复查。缺少必需的选择器时恢复会失败。详见[往返测试](tests/test_tool_selections.py)。
 
 ### 本地任务管理
 

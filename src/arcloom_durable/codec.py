@@ -29,7 +29,11 @@ class Codec:
         tag = _key(type(value))
         if self.types.get(tag) is not type(value):
             raise TypeError(f"Unsupported checkpoint value: {tag}")
-        return [tag, {item.name: self.pack(getattr(value, item.name)) for item in fields(value)}]
+        payload = {item.name: self.pack(getattr(value, item.name)) for item in fields(value)}
+        # Preserve the original v2 shape for unfiltered runs. Empty selections are binding.
+        if type(value) is Checkpoint and payload.get("tool_selections") is None:
+            payload.pop("tool_selections", None)
+        return [tag, payload]
 
     def unpack(self, value):
         if not isinstance(value, list):

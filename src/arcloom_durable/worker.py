@@ -44,8 +44,8 @@ def _heartbeat(store: Store, lease: Lease):
 
 
 class _Attempt:
-    def __init__(self, store: Store, lease: Lease, observer, result_sink: Optional[ResultSink], authorize):
-        self.authorize = authorize
+    def __init__(self, store: Store, lease: Lease, observer, result_sink: Optional[ResultSink], control):
+        self.control = control
         self.store = store
         self.lease = lease
         self.observer = observer
@@ -181,7 +181,7 @@ class _Attempt:
         profile = replace(self.store.workflow.profile, executor=self)
         result = profile.build(trace=self.trace).run(
             task, resume=self.resume, event=asdict(event), on_checkpoint=self.save,
-            control=RunControl(poll=lambda: self.store.requested(self.lease.job, self.lease), authorize=self.authorize),
+            control=self.control,
             recover_tool=self.recover_tool if self.resume else None,
         )
         self.finish(event, result)
@@ -193,7 +193,7 @@ class Worker:
 
     def __init__(
         self, store: Store, *, observer: Optional[Callable[[TraceEvent], None]] = None,
-        result_sink: Optional[ResultSink] = None, authorize=None,
+        result_sink: Optional[ResultSink] = None, authorize=None, select_tools=None,
     ):
         """Optionally replace outbox delivery with an atomic application write.
 
@@ -204,6 +204,7 @@ class Worker:
         self.observer = observer
         self.result_sink = result_sink
         self.authorize = authorize
+        self.select_tools = select_tools
 
     @contextmanager
     def _claim(self, table: str, *, event_id=None):
@@ -225,7 +226,11 @@ class Worker:
         with self._claim("inbox", event_id=event_id) as lease:
             if lease is None:
                 return None
-            return _Attempt(self.store, lease, self.observer, self.result_sink, self.authorize).run()
+            control = RunControl(
+                poll=lambda: self.store.requested(lease.job, lease),
+                authorize=self.authorize, select_tools=self.select_tools,
+            )
+            return _Attempt(self.store, lease, self.observer, self.result_sink, control).run()
 
     def deliver_once(self, send: Callable[[Message], None]) -> Optional[Message]:
         """Acknowledge only after send succeeds. Receivers must deduplicate message_id."""
