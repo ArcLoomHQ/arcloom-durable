@@ -43,13 +43,14 @@ class Archive:
             raise ValueError("Damaged snapshot")
         encoded = json.loads(body)
         if (not isinstance(encoded, list) or len(encoded) != 2 or not isinstance(encoded[1], dict)
-                or encoded[1].get("format_version") != 2 or not encoded[1].get("identity")):
+                or encoded[1].get("format_version") not in (2, 3) or not encoded[1].get("identity")
+                or (encoded[1]["format_version"] == 3 and not encoded[1].get("manifest_id"))):
             raise ValueError("Missing snapshot version or identity")
         try:
             point = self.codec.unpack(encoded)
         except (KeyError, TypeError, AttributeError) as error:
             raise ValueError("Invalid snapshot fields") from error
-        if not isinstance(point, Checkpoint) or point.format_version != 2 or not point.identity:
+        if not isinstance(point, Checkpoint) or point.format_version not in (2, 3) or not point.identity:
             raise ValueError("Incompatible snapshot version")
         return point
 

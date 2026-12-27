@@ -2,7 +2,7 @@
 
 用本地 SQLite 保存外部事件、运行检查点和投递记录，支持跨进程唤醒和重放。
 
-**Python 3.9+** · [版本 0.1.6](pyproject.toml) · [源码](src/) · [ArcLoom 内核](https://github.com/ArcLoomHQ/arcloom) · [Apache-2.0](LICENSE)
+**Python 3.9+** · [版本 0.1.7](pyproject.toml) · [源码](src/) · [ArcLoom 内核](https://github.com/ArcLoomHQ/arcloom) · [Apache-2.0](LICENSE)
 
 ## 安装
 
@@ -34,6 +34,12 @@ delivered ORD-1001
 ```
 
 ## 使用说明
+
+### 0.1.7 的版本交接
+
+配合内核 0.1.21 使用。版本 3 检查点保存装配清单摘要与 `State.records`。恢复先检查声明与当前授权，再装配并核对工具、服务、钩子和结束检查。若动态工具换版，任务在执行策略之前停止，工作进程沿用现有的有界重试与人工核对流程。重新启用旧实现可继续处理原任务。
+
+旧版 2 快照可读取。没有动态插件、结果钩子和并行标志的可核对任务可以直接续跑。其余在旧环境收尾，不能去掉新字段强制降级。已有历史不会被推测成执行凭据。见[版本与回执测试](tests/test_manifest_records.py)。
 
 检查点编解码器支持带工具请求编号的 LinkedObservation。它按状态恢复原始参数，不能把数据库副本当成可分享的脱敏报告。
 

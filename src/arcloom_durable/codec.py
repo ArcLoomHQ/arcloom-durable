@@ -3,6 +3,7 @@
 from dataclasses import fields
 
 from arcloom import Checkpoint, Stage
+from arcloom.observability import ExecutionRecord
 from arcloom.contracts import Failure, Feedback, Limits, LinkedObservation, Observation, State, Task
 
 
@@ -13,7 +14,8 @@ def _key(cls):
 class Codec:
     def __init__(self, extra=()):
         self.types = {}
-        for cls in (Checkpoint, Stage, Failure, Feedback, Limits, LinkedObservation, Observation, State, Task, *extra):
+        for cls in (Checkpoint, Stage, Failure, Feedback, Limits, LinkedObservation,
+                    Observation, State, Task, ExecutionRecord, *extra):
             fields(cls)
             if _key(cls) in self.types:
                 raise ValueError("Duplicate checkpoint type")
@@ -30,9 +32,14 @@ class Codec:
         if self.types.get(tag) is not type(value):
             raise TypeError(f"Unsupported checkpoint value: {tag}")
         payload = {item.name: self.pack(getattr(value, item.name)) for item in fields(value)}
-        # Preserve the original v2 shape for unfiltered runs. Empty selections are binding.
-        if type(value) is Checkpoint and payload.get("tool_selections") is None:
-            payload.pop("tool_selections", None)
+        # Empty tool selections are binding. Old states have no execution records.
+        if type(value) is State and not value.records:
+            payload.pop("records")
+        if type(value) is Checkpoint:
+            if value.tool_selections is None:
+                payload.pop("tool_selections")
+            if value.format_version == 2 and not value.manifest_id:
+                payload.pop("manifest_id")
         return [tag, payload]
 
     def unpack(self, value):
